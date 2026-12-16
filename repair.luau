@@ -42,6 +42,7 @@ function K.unstackDelivery(box,depth)
         K.note('Open bulk enclosure',ok,code)
         if not ok then error('Bulk enclosure: '..tostring(code)) end
     end
+    if role=='Container' or role=='Pallet' then return true end
     for _,rider in ipairs(K.lot().Objects:GetChildren()) do
         if rider:GetAttribute('On')==box:GetAttribute('Uid') then
             if rider:GetAttribute('Rail') or rider:GetAttribute('Bolted') or rider:GetAttribute('State')~='Loose' then return false end
@@ -99,7 +100,7 @@ function K.openBoxes()
         end
     end
     for _, box in ipairs(K.lot().Objects:GetChildren()) do
-        if box:GetAttribute('Kind') == 'Box' and box:GetAttribute('Open') == false and K.unstackDelivery(box) then
+        if box:GetAttribute('Kind') == 'Box' and box:GetAttribute('Open') == false and box:GetAttribute('Contains')~='FiberDrum' and K.unstackDelivery(box) then
             K.near(box)
             local ok, code = K.call('PartIntent', 'OpenBox', box:GetAttribute('Uid'))
             K.note('OpenBox', ok, code)
