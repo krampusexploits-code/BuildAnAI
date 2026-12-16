@@ -7,7 +7,61 @@ local BuildData=require(Balance.Build)
 local Architect=require(Balance.Architect)
 local Choices=require(Core.ArchitectChoice)
 local Fiber=require(Balance.Fiber)
+function K.approachDrawingTable()
+    local tableModel=K.lot().Building:FindFirstChild(Architect.Instances.Table,true)
+    local top=tableModel and tableModel:FindFirstChild(Architect.Instances.Top,true)
+    if not top then K.stage='Waiting for the control room drawing table' return false end
+    local root=P.Character and P.Character:FindFirstChild('HumanoidRootPart')
+    if not root or (root.Position-top.Position).Magnitude>4 then
+        K.near(top.Position+Vector3.new(0,-3,3.8))
+        task.wait(1)
+    end
+    return true
+end
+function K.architectCoffee()
+    local now=workspace:GetServerTimeNow()
+    if now<(K.coffeeRetryAt or 0) or (P:GetAttribute(Architect.Attributes.CoffeeUntil) or 0)>now+10 then return false end
+    local coffee=K.lot():FindFirstChild('Coffee')
+    local machine=coffee and coffee:FindFirstChild('Machine')
+    if not machine then return false end
+    local held,full
+    for _,mug in ipairs(coffee:GetChildren()) do
+        if mug:GetAttribute('Kind')=='Mug' then
+            if mug:GetAttribute('State')=='Held' and mug:GetAttribute('Holder')==P.UserId then held=mug end
+            if (mug:GetAttribute('Fill') or 0)>0 and mug:GetAttribute('State')=='Loose' then full=mug end
+        end
+    end
+    for _,item in ipairs(K.lot().Objects:GetChildren()) do
+        if item:GetAttribute('State')=='Held' and item:GetAttribute('Holder')==P.UserId then return false end
+    end
+    if not held and full then
+        K.near(full)
+        task.wait(.8)
+        local ok,code=K.call('CoffeeIntent','Take',full:GetAttribute('Uid'))
+        K.note('Take architect coffee',ok,code)
+        if not ok then K.coffeeRetryAt=now+15 return false end
+        held=full
+    end
+    if held and (held:GetAttribute('Fill') or 0)>0 then
+        if not K.approachDrawingTable() then return false end
+        local ok,code=K.call('ArchitectIntent','Coffee')
+        local verified=ok and (P:GetAttribute(Architect.Attributes.CoffeeUntil) or 0)>now
+        K.note('Deliver architect coffee',verified,code)
+        if not verified then K.coffeeRetryAt=now+15 end
+        return verified
+    end
+    if machine:GetAttribute('State')=='Idle' then
+        K.near(machine)
+        task.wait(.8)
+        local ok,code=K.call('CoffeeIntent','Brew')
+        K.note('Brew architect coffee',ok,code)
+        if not ok then K.coffeeRetryAt=now+15 end
+        return ok
+    end
+    return false
+end
 function K.siteProgress()
+    if K.recovery then return end
     local save=K.data()
     local desert=(save.Sites or {}).Desert
     if not desert then return end
@@ -22,6 +76,7 @@ function K.siteProgress()
     local plans=desert.Plans or {}
     if not Build.Owned(plans.Hired) then
         if save.Economy.Cash>Architect.Fee+1000000000 then
+            if not K.approachDrawingTable() then return end
             local ok,code=K.call('ArchitectIntent','Hire')
             K.note('Hire architect',ok,code)
         end
@@ -32,13 +87,14 @@ function K.siteProgress()
         local row=Choices.Decision(decision)
         if row and row.Options and row.Options[1] then
             local pick=row.Arlo or row.Options[1].Id
+            if not K.approachDrawingTable() then return end
             local ok,code=K.call('ArchitectIntent','Decide',decision,pick)
             K.note('Architect decision '..decision,ok,code)
         end
         return
     end
     local plansDone=Build.Owned(plans.Done) or P:GetAttribute(Architect.Attributes.Done)==true
-    if not plansDone then return end
+    if not plansDone then K.architectCoffee() return end
     if not Build.Open(desert.Build,BuildData) then
         local can,_,phase=Build.CanStart(desert.Build,BuildData,save.Economy.Cash,desert.Owned,plansDone)
         if can then
@@ -50,6 +106,7 @@ function K.siteProgress()
                 if save.Economy.Cash>=materials+wage+1000000000 then selected=crew end
             end
             if not selected then return end
+            if not K.approachDrawingTable() then return end
             local ok,code=K.call('BuildIntent','Start',selected)
             K.note('Build phase '..tostring(phase),ok,code)
         end
@@ -106,6 +163,7 @@ function K.fiberRows()
                 local steps=math.max(1,math.ceil((to-from).Magnitude/4))
                 for step=1,steps do
                     if not K.running then K.call('FiberIntent','Cancel') return end
+                    if K.waitForAutomation then K.waitForAutomation() end
                     local p=from:Lerp(to,step/steps)
                     P.Character:PivotTo(CFrame.new(p.X,floor,p.Z))
                     task.wait(.3)
