@@ -124,7 +124,8 @@ function K.placeRacks()
     for _,bay in ipairs(bays:GetChildren()) do if bay:GetAttribute('Live') and not used[bay:GetAttribute('Bay')] then table.insert(free,bay) end end
     table.sort(free,function(a,b) return a.Name<b.Name end)
     for _,rack in ipairs(K.racks()) do
-        if not rack:GetAttribute('Bolted') and #free>0 then
+        if not rack:GetAttribute('Bolted') and #free>0 and rack:GetAttribute('Uid')~=K.reservedRackUid then
+            if not K.unstackDelivery(rack) then continue end
             local bay=table.remove(free,1)
             local localPos=K.lot().Origin.CFrame:PointToObjectSpace(bay.Position)
             local frame=rackCore.BayFrame({Row=bay:GetAttribute('Row'),X=localPos.X,Z=localPos.Z,Back=bay:GetAttribute('Back')})
@@ -133,7 +134,7 @@ function K.placeRacks()
                 K.near(rack)
                 local ok,code=K.call('PartIntent','Take',rack:GetAttribute('Uid'))
                 if not ok then error('Rack take: '..tostring(code)) end
-                K.near(cf.Position)
+                K.approachPlacement(rack,cf)
                 ok,code=K.call('PartIntent','PutDown',rack:GetAttribute('Uid'),cf)
                 if not ok then error('Rack place: '..tostring(code)) end
             end
@@ -144,18 +145,28 @@ function K.placeRacks()
 end
 function K.link(id,source,sourcePort,sink,sinkPort)
     local destination=sink:FindFirstChild('Port_'..sinkPort,true)
+    local origin=source:FindFirstChild('Port_'..sourcePort,true)
+    if not origin or not destination then return false end
+    K.badLooseCables=K.badLooseCables or {}
+    K.lastLink={id=id,source=source.Name,sourcePort=sourcePort,sink=sink.Name,sinkPort=sinkPort,time=os.time()}
     if destination and destination:GetAttribute('Plugged') then return true end
     for _,c in ipairs(K.lot().Cables:GetChildren()) do
-        if c:GetAttribute('CableId')==id and not c:GetAttribute('Fixed') then
+        if c:GetAttribute('CableId')==id and not c:GetAttribute('Fixed') and not K.badLooseCables[c:GetAttribute('Uid')] then
             local a,b=c:FindFirstChild('EndA'),c:FindFirstChild('EndB')
-            if a and b and not a:GetAttribute('Port') and not b:GetAttribute('Port') and a:GetAttribute('State')=='Loose' and b:GetAttribute('State')=='Loose' then
+            if a and b and not a:GetAttribute('Port') and not b:GetAttribute('Port') and a:GetAttribute('State')=='Loose' and b:GetAttribute('State')=='Loose' and (origin.WorldPosition-b:GetPivot().Position).Magnitude+1<=(c:GetAttribute('Length') or 0) then
                 K.near(a)
                 local ok,code=K.call('PowerIntent','Take',a:GetAttribute('Uid'))
                 if not ok then error('Cable take: '..tostring(code)) end
-                K.near(source)
+                K.closeReach(origin)
                 ok,code=K.call('PowerIntent','Plug',a:GetAttribute('Uid'),source,sourcePort)
+                if not ok and origin:GetAttribute('Plugged')==a:GetAttribute('Uid') then ok=true end
+                if not ok and code=='NotHeld' and a:GetAttribute('State')=='Loose' and not a:GetAttribute('Port') and not b:GetAttribute('Port') then
+                    K.badLooseCables[c:GetAttribute('Uid')]=true
+                    K.note('Loose cable relocation skipped; using stocked leads',false,c:GetAttribute('Uid'))
+                    continue
+                end
                 if not ok then error('Cable source: '..tostring(code)) end
-                K.near(sink)
+                K.closeReach(destination)
                 ok,code=K.call('PowerIntent','Plug',b:GetAttribute('Uid'),sink,sinkPort)
                 if not ok then error('Cable sink: '..tostring(code)) end
                 return true
@@ -164,13 +175,14 @@ function K.link(id,source,sourcePort,sink,sinkPort)
     end
     for _,box in ipairs(K.lot().Objects:GetChildren()) do
         if box:GetAttribute('Contains')==id and (box:GetAttribute('Count') or 0)>0 then
+            if not K.unstackDelivery(box) then continue end
             K.near(box)
             local ok,code=K.call('PartIntent','Take',box:GetAttribute('Uid'))
             if not ok then error('Lead box take: '..tostring(code)) end
-            K.near(source)
+            K.closeReach(origin)
             local first,reason,tail=K.call('PowerIntent','PlugFrom',box:GetAttribute('Uid'),source,sourcePort)
             if not first then error('Lead source: '..tostring(reason)) end
-            K.near(sink)
+            K.closeReach(destination)
             ok,code=K.call('PowerIntent','Plug',tail,sink,sinkPort)
             if not ok then K.call('PowerIntent','PutBack') error('Lead sink: '..tostring(code)) end
             local slots={PatchPower=1,PatchNet=2,NetLeadLong=3,RackCord=4}
