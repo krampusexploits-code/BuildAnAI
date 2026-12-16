@@ -43,6 +43,7 @@ function K.train()
     end
 end
 function K.moveWhenReady()
+    if K.recovery then return end
     local job=P:GetAttribute('ContractorJob')
     if K.data().Premises.Tier=='SmallWarehouse' and K.data().Economy.Cash>=201000000 and (not job or job=='') then
         local ok,code=K.call('PremisesIntent','Buy','BigWarehouse')
