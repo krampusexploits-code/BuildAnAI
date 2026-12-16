@@ -2,9 +2,14 @@ local K=Kestrel
 local P=game.Players.LocalPlayer
 function K.restoreBranchBreakers(panel)
     local circuits={}
+    local activeJob=P:GetAttribute('ContractorJob')
+    local working=P:GetAttribute('ContractorPhase')=='Working'
+    local job=activeJob and require(game.ReplicatedStorage.Balancing.Core.Contractor).Jobs[activeJob]
+    local intentional={}
+    if working and job then for _,id in ipairs(job.Circuits or {}) do intentional[id]=true end end
     for key,value in pairs(panel:GetAttributes()) do
         local circuit=tonumber(key:match('^Breaker(%d+)On$'))
-        if circuit and circuit~=1 and value==false and (panel:GetAttribute('Breaker'..circuit..'Capacity') or 0)>0 then
+        if circuit and circuit~=1 and value==false and not intentional[circuit] and (panel:GetAttribute('Breaker'..circuit..'Capacity') or 0)>0 then
             table.insert(circuits,circuit)
         end
     end
@@ -14,9 +19,6 @@ function K.restoreBranchBreakers(panel)
     K.branchOutageActive=true
     K.branchRetryAfter=K.branchRetryAfter or {}
     local waiting=false
-    local activeJob=P:GetAttribute('ContractorJob')
-    local working=P:GetAttribute('ContractorPhase')=='Working'
-    local job=activeJob and require(game.ReplicatedStorage.Balancing.Core.Contractor).Jobs[activeJob]
     for _,circuit in ipairs(circuits) do
         local prefix='Breaker'..circuit
         local lever=panel:FindFirstChild(prefix,true)
