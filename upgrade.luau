@@ -29,7 +29,7 @@ function K.upgrade(node)
     if not ok then error('Upgrade take: '..tostring(code)) end
     local origin=K.lot().Origin.Position
     local pos=origin+Vector3.new(8,.77,50)
-    K.near(pos)
+    K.approachPlacement(node,CFrame.new(pos))
     ok,code=K.call('PartIntent','PutDown',uid,CFrame.new(pos))
     if not ok then error('Upgrade bench: '..tostring(code)) end
     for i=1,4 do
@@ -55,7 +55,7 @@ function K.upgrade(node)
     K.near(node)
     ok,code=K.call('PartIntent','Take',uid)
     if not ok then error('Restore take: '..tostring(code)) end
-    K.near(rack)
+    K.approachRack(node,rack,rail)
     ok,code=K.call('PartIntent','Rack',uid,rack:GetAttribute('Uid'),rail)
     if not ok then error('Restore rack: '..tostring(code)) end
     for name,eid in pairs(ends) do
