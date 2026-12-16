@@ -84,10 +84,16 @@ function K.hasPath(node,path)
     return part
 end
 function K.prototype(profile)
-    if K.allowed(profile.unlock,false) then return true end
     local node
     for _,v in ipairs(K.nodes()) do if v:GetAttribute('PartId')==profile.caseId and not v:GetAttribute('Rail') then node=v break end end
-    if not node then K.buy(profile.caseId,1,100000) return false end
+    if not node then
+        if K.allowed(profile.unlock,false) then return true end
+        for _,v in ipairs(K.nodes()) do
+            if v:GetAttribute('PartId')==profile.caseId and v:GetAttribute('Rail') then return true end
+        end
+        K.buy(profile.caseId,1,100000)
+        return false
+    end
     local missing={}
     for _,part in ipairs(profile.bom) do
         if part.path~='' and not K.hasPath(node,part.path) then missing[part.id]=(missing[part.id] or 0)+1 end
@@ -95,7 +101,7 @@ function K.prototype(profile)
     for id,count in pairs(missing) do
         local stock=0
         for _,v in ipairs(K.lot().Objects:GetChildren()) do
-            if v:GetAttribute('PartId')==id and v:GetAttribute('State')=='Loose' then stock+=1 end
+            if v:GetAttribute('PartId')==id and (v:GetAttribute('State')=='Loose' or v:GetAttribute('State')=='Held' and v:GetAttribute('Holder')==P.UserId) then stock+=1 end
             if v:GetAttribute('Kind')=='Box' and v:GetAttribute('Contains')==id then
                 stock+=(v:GetAttribute('Count') or 0)
                 if v:GetAttribute('Open')==false and v:GetAttribute('Count')==nil and v:GetAttribute('PartId')~='Box_Pallet' then stock+=1 end
@@ -113,19 +119,26 @@ function K.prototype(profile)
     return true
 end
 function K.mountAll()
-    for _,node in ipairs(K.nodes()) do
-        if not node:GetAttribute('Rail') then
+    local nodes,racks=K.nodes(),K.racks()
+    local occupied={}
+    for _,node in ipairs(nodes) do
+        local uid,rail=node:GetAttribute('On'),node:GetAttribute('Rail')
+        if uid and rail then occupied[uid]=occupied[uid] or {} occupied[uid][rail]=true end
+    end
+    for _,node in ipairs(nodes) do
+        if K.cooperate then K.cooperate() end
+        if not node:GetAttribute('Rail') and node:GetAttribute('Uid')~=K.reservedNodeUid then
             local profile=K.profileFor(node)
             local complete=true
             if profile then for _,part in ipairs(profile.bom) do if not K.hasPath(node,part.path) then complete=false break end end end
             if complete then
                 local target,rail
-                for _,rack in ipairs(K.racks()) do
+                for _,rack in ipairs(racks) do
+                    if K.cooperate then K.cooperate() end
                     local rackItem=K.catalog[rack:GetAttribute('PartId')]
                     local liquid=rackItem and rackItem.Row and rackItem.Row.Liquid==true or false
                     if rack:GetAttribute('Bolted') and liquid==(profile and profile.summary.Liquid==true or false) then
-                        local used={}
-                        for _,n in ipairs(K.nodes()) do if n:GetAttribute('On')==rack:GetAttribute('Uid') then used[n:GetAttribute('Rail')]=true end end
+                        local used=occupied[rack:GetAttribute('Uid')] or {}
                         local row=K.catalog[rack:GetAttribute('PartId')]
                         local count=row and row.Row and row.Row.Rails or 4
                         for i=1,count do if not used[i] then target=rack rail=i break end end
@@ -133,12 +146,17 @@ function K.mountAll()
                     if target then break end
                 end
                 if target then
+                    if not K.unstackDelivery(node) then continue end
                     K.near(node)
-                    local ok,code=K.call('PartIntent','Take',node:GetAttribute('Uid'))
+                    local ok,code=true,nil
+                    if node:GetAttribute('State')~='Held' or node:GetAttribute('Holder')~=P.UserId then ok,code=K.call('PartIntent','Take',node:GetAttribute('Uid')) end
                     if not ok then error('Adaptive mount take: '..tostring(code)) end
-                    K.near(target)
+                    K.approachRack(node,target,rail)
                     ok,code=K.call('PartIntent','Rack',node:GetAttribute('Uid'),target:GetAttribute('Uid'),rail)
                     if not ok then error('Adaptive rack: '..tostring(code)) end
+                    local uid=target:GetAttribute('Uid')
+                    occupied[uid]=occupied[uid] or {}
+                    occupied[uid][rail]=true
                 end
             end
         end
@@ -146,7 +164,12 @@ function K.mountAll()
 end
 function K.plan()
     local plan={machines={},running=0,draw=0,compute=0,ramMissingGB=0,airflowMissing=0,freeSlots=0,freeBays=0}
-    for _,node in ipairs(K.nodes()) do
+    local nodes=K.nodes()
+    local railUsage={}
+    for _,node in ipairs(nodes) do
+        if K.cooperate then K.cooperate() end
+        local rackUid=node:GetAttribute('On')
+        if rackUid and node:GetAttribute('Rail') then railUsage[rackUid]=(railUsage[rackUid] or 0)+1 end
         local s=K.summary(node)
         local actual=node:GetAttribute('ComputeTF') or 0
         local row={uid=node:GetAttribute('Uid'),id=node:GetAttribute('PartId'),draw=s.Draw,baseCompute=s.Compute,actualCompute=actual,ramMissingGB=math.max(0,s.RamNeedGB-s.RamGB),airflowMissing=s.Fanless and 0 or math.max(0,s.Draw-s.Airflow),need=node:GetAttribute('Need')}
@@ -160,8 +183,7 @@ function K.plan()
     local occupied={}
     for _,rack in ipairs(K.racks()) do
         occupied[rack:GetAttribute('Bay') or '']=true
-        local used=0
-        for _,n in ipairs(K.nodes()) do if n:GetAttribute('On')==rack:GetAttribute('Uid') and n:GetAttribute('Rail') then used+=1 end end
+        local used=railUsage[rack:GetAttribute('Uid')] or 0
         local row=K.catalog[rack:GetAttribute('PartId')]
         plan.freeSlots+=math.max(0,(row and row.Row and row.Row.Rails or 4)-used)
     end
@@ -173,10 +195,16 @@ function K.plan()
     plan.cooling=t and t:GetAttribute('CoolWatts') or 0
     plan.powerCapacity=P:GetAttribute('SiteCapacity') or 0
     plan.powerLoad=P:GetAttribute('SiteWatts') or plan.draw
+    local panel=K.lot().Building:FindFirstChild('Panel')
+    if panel then
+        plan.powerLoad=math.max(plan.powerLoad,panel:GetAttribute('Breaker1Watts') or 0)
+        plan.powerCapacity=panel:GetAttribute('Breaker1Capacity') or plan.powerCapacity
+    end
     plan.best=K.preferred and K.preferred.id
     plan.newNodeDraw=K.preferred and K.preferred.summary.Draw or 0
     plan.coolingShortfall=math.max(0,plan.heat+plan.newNodeDraw-plan.cooling*.9)
     plan.powerShortfall=math.max(0,plan.powerLoad+plan.newNodeDraw-plan.powerCapacity*.9)
+    if K.powerTripObserved and K.tier()=='BigWarehouse' and plan.powerCapacity<4000000 then plan.powerShortfall=math.max(plan.powerShortfall,1) end
     K.lastPlan=plan
     return plan
 end
