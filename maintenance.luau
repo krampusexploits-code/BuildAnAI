@@ -17,10 +17,20 @@ function K.closeReach(target)
                 if math.abs(localPos.X)<=floor.Size.X/2 and math.abs(localPos.Z)<=floor.Size.Z/2 and top<=pos.Y+1 then floorY=math.max(floorY,top) end
             end
         end
-        destination=Vector3.new(pos.X,math.max(floorY+3.3,pos.Y-2),pos.Z-1)
+        local host=K.hostOf and K.hostOf(target)
+        local root=host and (host:IsA('BasePart') and host or host:FindFirstChild('Root') or host:IsA('Model') and host.PrimaryPart)
+        local center=root and root.Position or target.Parent:IsA('BasePart') and target.Parent.Position
+        local away=center and Vector3.new(pos.X-center.X,0,pos.Z-center.Z) or Vector3.zero
+        if away.Magnitude<.05 then
+            local look=target.WorldCFrame.LookVector
+            away=Vector3.new(look.X,0,look.Z)
+        end
+        if away.Magnitude<.05 then away=Vector3.new(0,0,-1) end
+        local offset=away.Unit*1.8
+        destination=Vector3.new(pos.X+offset.X,math.max(floorY+3.3,pos.Y-2),pos.Z+offset.Z)
     end
-    P.Character:PivotTo(CFrame.new(destination))
-    task.wait(.3)
+    if K.positionAt then K.positionAt(CFrame.new(destination),.3)
+    else P.Character:PivotTo(CFrame.new(destination)) task.wait(.3) end
 end
 local portOwnerLot
 local buildingPortOwners={}
