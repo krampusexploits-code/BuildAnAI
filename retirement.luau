@@ -66,6 +66,7 @@ function K.storageSpot(model)
         local stepZ=math.max(root.Size.Z+1,4)
         for x=-floor.Size.X/2+stepX,floor.Size.X/2-stepX,stepX do
             for z=-floor.Size.Z/2+stepZ,floor.Size.Z/2-stepZ,stepZ do
+                if K.cooperate then K.cooperate() end
                 local cf=floor.CFrame*CFrame.new(x,floor.Size.Y/2+root.Size.Y/2+.03,z)
                 local clear=true
                 for _,part in ipairs(workspace:GetPartBoundsInBox(cf,root.Size*.98,params)) do
