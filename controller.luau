@@ -45,9 +45,15 @@ end
 function K.moveWhenReady()
     if K.recovery then return end
     local job=P:GetAttribute('ContractorJob')
-    if K.data().Premises.Tier=='SmallWarehouse' and K.data().Economy.Cash>=201000000 and (not job or job=='') then
-        local ok,code=K.call('PremisesIntent','Buy','BigWarehouse')
-        K.note('Move to BigWarehouse',ok,code)
+    local tier=K.tier()
+    if tier=='BigWarehouse' or tier=='DesertHall' then return end
+    local moving=require(game.ReplicatedStorage.Shared.Core.Moving)
+    local nextTier=moving.Next(tier)
+    local price=nextTier and moving.Price(nextTier)
+    local run=K.data().Training.Run
+    if price and K.data().Economy.Cash>=price+math.max(100,price*.01) and (not job or job=='') and not (run and run.Active) then
+        local ok,code=K.call('PremisesIntent','Buy',nextTier)
+        K.note('Move to '..nextTier,ok,code)
         if ok then K.baseMoves+=1 task.wait(5) end
     end
 end
@@ -57,9 +63,11 @@ function K.step()
     K.stage='Maintaining doors and training'
     K.doors()
     K.fixGlitch()
-    K.train()
+    if K.relieveDock then K.relieveDock(4) end
     K.moveWhenReady()
+    K.train()
     if K.refreshProfiles and (not K.lastCatalog or os.clock()-K.lastCatalog>60 or K.catalogTier~=K.tier()) then K.refreshProfiles() end
+    if K.tier()=='Garage' or K.tier()=='Apartment' then K.earlyStep() return end
     if K.tier()~='SmallWarehouse' then
         K.advancedStep()
         return
@@ -136,7 +144,7 @@ function K.createHud()
     stop.TextSize=12
     stop.Text='STOP'
     stop.Parent=panel
-    stop.Activated:Connect(function() K.running=false K.stage='Stopping after current action' end)
+    stop.Activated:Connect(function() K.userStopped=true K.running=false K.stage='Stopping after current action' end)
     local label=Instance.new('TextLabel')
     label.Position=UDim2.fromOffset(12,38)
     label.Size=UDim2.fromOffset(346,116)
@@ -167,6 +175,7 @@ function K.createHud()
 end
 function K.start()
     if K.running then return false,'Already running' end
+    K.userStopped=false
     K.running=true
     K.runToken=(K.runToken or 0)+1
     local token=K.runToken
