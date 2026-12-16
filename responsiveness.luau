@@ -21,6 +21,7 @@ function K.find(uid)
     if indexedLot~=lot then indexedLot=lot uidIndex=setmetatable({},{__mode='v'}) end
     local cached=uidIndex[uid]
     if cached and cached:IsDescendantOf(lot) and cached:GetAttribute('Uid')==uid then return cached end
+    uidIndex[uid]=nil
     for _,item in ipairs(lot:GetDescendants()) do
         local id=item:GetAttribute('Uid')
         if id then uidIndex[id]=item end
