@@ -7,16 +7,42 @@ function K.closeReach(target)
         elseif target:IsA('BasePart') then pos=target.Position
         else pos=target:GetPivot().Position end
     end
-    P.Character:PivotTo(CFrame.new(pos+Vector3.new(0,3,-1)))
+    local destination=pos+Vector3.new(0,3,-1)
+    if typeof(target)=='Instance' and target:IsA('Attachment') then
+        local floorY=K.lot().Origin.Position.Y
+        for _,floor in ipairs(K.lot().Building:GetDescendants()) do
+            if floor:IsA('BasePart') and floor.CanCollide and floor.Name:lower():find('floor') then
+                local localPos=floor.CFrame:PointToObjectSpace(pos)
+                local top=floor.Position.Y+floor.Size.Y/2
+                if math.abs(localPos.X)<=floor.Size.X/2 and math.abs(localPos.Z)<=floor.Size.Z/2 and top<=pos.Y+1 then floorY=math.max(floorY,top) end
+            end
+        end
+        destination=Vector3.new(pos.X,math.max(floorY+3.3,pos.Y-2),pos.Z-1)
+    end
+    P.Character:PivotTo(CFrame.new(destination))
     task.wait(.3)
 end
+local portOwnerLot
+local buildingPortOwners={}
 function K.portOwner(path)
     if type(path)~='string' then return nil end
     local first=path:match('^[^/]+')
-    local host=K.find(first)
-    if not host then
-        for _,v in ipairs(K.lot().Building:GetDescendants()) do if v.Name==first and v:GetAttribute('HostKind') then host=v break end end
+    local lot=K.lot()
+    if lot~=portOwnerLot then
+        portOwnerLot=lot
+        buildingPortOwners={}
+        for _,v in ipairs(lot.Building:GetDescendants()) do
+            if v:GetAttribute('HostKind') then buildingPortOwners[v.Name]=v end
+            if K.cooperate then K.cooperate() end
+        end
     end
+    local host=buildingPortOwners[first]
+    if host and not host:IsDescendantOf(lot) then host=nil buildingPortOwners[first]=nil end
+    if not host then
+        local added=lot.Building:FindFirstChild(first,true)
+        if added and added:GetAttribute('HostKind') then host=added buildingPortOwners[first]=added end
+    end
+    if not host then host=K.find(first) end
     return host,path:match('[^/]+$')
 end
 function K.faultDestination(plug)
@@ -110,6 +136,7 @@ function K.repairCord(plug)
     return true
 end
 function K.fixGlitch()
+    if K.maintainPower and not K.maintainPower() then return false end
     for _,v in ipairs(K.lot():GetDescendants()) do
         if v:GetAttribute('Glitch')==true and v:GetAttribute('Kind')=='Plug' then K.repairCord(v) end
     end
