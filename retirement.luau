@@ -71,6 +71,12 @@ function K.storageSpot(model)
                 for _,part in ipairs(workspace:GetPartBoundsInBox(cf,root.Size*.98,params)) do
                     if part.CanCollide or part.Name=='Root' and part.Parent:GetAttribute('Kind') then clear=false break end
                 end
+                if clear then
+                    local avatar=CFrame.new(cf.Position+Vector3.new(0,3,-1))
+                    for _,part in ipairs(workspace:GetPartBoundsInBox(avatar,Vector3.new(2.5,5,2.5),params)) do
+                        if part.CanCollide then clear=false break end
+                    end
+                end
                 if clear then return cf end
             end
         end
@@ -83,9 +89,10 @@ function K.park(node)
     local ends=K.detach(node)
     local cf=K.storageSpot(node)
     K.near(node)
-    local ok,code=K.call('PartIntent','Take',uid)
+    local ok,code=true,nil
+    if node:GetAttribute('State')~='Held' or node:GetAttribute('Holder')~=game.Players.LocalPlayer.UserId then ok,code=K.call('PartIntent','Take',uid) end
     if not ok then error('Park take: '..tostring(code)) end
-    K.near(cf.Position)
+    K.approachPlacement(node,cf)
     ok,code=K.call('PartIntent','PutDown',uid,cf)
     if not ok then error('Park placement: '..tostring(code)) end
     K.retired[uid]=true
@@ -105,7 +112,7 @@ function K.slotReplacement(old,newNode,sellAfter)
     K.near(newNode)
     local ok,code=K.call('PartIntent','Take',newNode:GetAttribute('Uid'))
     if not ok then error('Replacement take: '..tostring(code)) end
-    K.near(rack)
+    K.approachRack(newNode,rack,rail)
     ok,code=K.call('PartIntent','Rack',newNode:GetAttribute('Uid'),rack:GetAttribute('Uid'),rail)
     if not ok then error('Replacement mount: '..tostring(code)) end
     for name,eid in pairs(ends) do
@@ -149,7 +156,7 @@ function K.replacementPlan()
             if rack and profile.summary.Compute>summary.Compute*1.25 then
                 local value=0
                 local function price(part)
-                    value+=Economy.SellPriceOf(part.Id) or 0
+                    value+=Economy.SellPrice(part.Id) or 0
                     for _,child in pairs(part.Sockets or {}) do price(child) end
                 end
                 price(K.tree(old))
@@ -168,6 +175,7 @@ function K.replacementPlan()
     return best
 end
 function K.replaceObsolete()
+    if K.recovery then return false end
     local profile=K.preferred
     if not profile then return false end
     for _,rack in ipairs(K.racks()) do
@@ -217,10 +225,126 @@ function K.cableStock(id)
     end
     return false
 end
+local function resumeRackReplacement()
+    local rec=K.recovery
+    if not rec or rec.kind~='rack' then return false end
+    if K.maintainPower and not K.maintainPower() then return false end
+    local rack=K.find(rec.newRack)
+    local node=K.find(rec.newNode)
+    if not rack or not node then error('Reserved replacement hardware missing; old assets retained') end
+    if rack:GetAttribute('Bay')~=rec.bay or node:GetAttribute('On')~=rec.newRack then
+        local oldRack=K.find(rec.oldRack)
+        local known={}
+        for _,entry in ipairs(rec.oldNodes) do known[entry.uid]=true end
+        for _,old in ipairs(K.nodes()) do
+            if old:GetAttribute('On')==rec.oldRack and not known[old:GetAttribute('Uid')] then
+                table.insert(rec.oldNodes,{uid=old:GetAttribute('Uid'),rail=old:GetAttribute('Rail')})
+            end
+        end
+        rec.stage='Parking original rack hardware'
+        for _,entry in ipairs(rec.oldNodes) do
+            local old=K.find(entry.uid)
+            if old and not K.retired[entry.uid] then K.park(old) end
+        end
+        if oldRack and not K.retired[rec.oldRack] then K.detachBoth(oldRack) K.park(oldRack) end
+        if rack:GetAttribute('Bay')~=rec.bay then
+            local bays=K.lot().Building:FindFirstChild('RackBays')
+            local bay
+            if bays then for _,part in ipairs(bays:GetChildren()) do if part:GetAttribute('Bay')==rec.bay then bay=part break end end end
+            if not bay or not bay:GetAttribute('Live') then error('Reserved bay is not available') end
+            local localPos=K.lot().Origin.CFrame:PointToObjectSpace(bay.Position)
+            local f=require(game.ReplicatedStorage.Shared.Core.Rack).BayFrame({Row=bay:GetAttribute('Row'),X=localPos.X,Z=localPos.Z,Back=bay:GetAttribute('Back')})
+            if not f then error('Reserved bay frame unavailable') end
+            local cf=K.lot().Origin.CFrame*CFrame.new(f.X,localPos.Y-bay.Size.Y/2+rack.Root.Size.Y/2,f.Z)*CFrame.Angles(0,math.rad(f.Yaw),0)
+            if rack:GetAttribute('State')~='Held' then
+                K.near(rack)
+                local ok,code=K.call('PartIntent','Take',rec.newRack)
+                if not ok then error('Reserved rack pickup: '..tostring(code)) end
+            end
+            K.approachPlacement(rack,cf)
+            local ok,code=K.call('PartIntent','PutDown',rec.newRack,cf)
+            if not ok then error('Reserved rack placement: '..tostring(code)) end
+        end
+        if node:GetAttribute('On')~=rec.newRack then
+            if node:GetAttribute('State')~='Held' then
+                K.near(node)
+                local ok,code=K.call('PartIntent','Take',rec.newNode)
+                if not ok then error('Reserved node pickup: '..tostring(code)) end
+            end
+            K.approachRack(node,rack,1)
+            local ok,code=K.call('PartIntent','Rack',rec.newNode,rec.newRack,1)
+            if not ok then error('Reserved node mount: '..tostring(code)) end
+        end
+    end
+    K.openBoxes()
+    local fed=true
+    local types={}
+    for _,port in ipairs(K.ports(rack,'Sink')) do if K.portConnected(port) then types[port:GetAttribute('PortType')]=true end end
+    for _,port in ipairs(K.ports(rack,'Sink')) do
+        local kind=port:GetAttribute('PortType')
+        if not types[kind] and K.connectPort(rack,port,nil) then types[kind]=true end
+    end
+    for _,port in ipairs(K.ports(rack,'Sink')) do if not types[port:GetAttribute('PortType')] then fed=false end end
+    for _,port in ipairs(K.ports(node,'Sink')) do if not K.connectPort(node,port,rack) then fed=false end end
+    if not fed or not rack:GetAttribute('PduLive') or not rack:GetAttribute('Uplinked') or K.summary(node).Liquid and not rack:GetAttribute('CoolantLive') then
+        rec.stage='Waiting for replacement feeds or delivery'
+        K.stage=rec.stage
+        return false
+    end
+    if not node:GetAttribute('Running') then
+        K.near(node)
+        local ok,code=K.call('PartIntent','Power',node:GetAttribute('Uid'))
+        K.note('Boot reserved rack replacement',ok,code)
+        if not ok then rec.stage='Waiting for replacement boot: '..tostring(code) K.stage=rec.stage return false end
+    end
+    task.wait(1.2)
+    if not node:GetAttribute('Running') or (node:GetAttribute('ComputeTF') or 0)<rec.minCompute then
+        rec.stage='Waiting for verified replacement compute'
+        K.stage=rec.stage
+        return false
+    end
+    rec.stage='Selling verified obsolete rack hardware'
+    for _,entry in ipairs(rec.oldNodes) do
+        local old=K.find(entry.uid)
+        if old then
+            local sold,why=K.sellMachine(old,'rack type replaced in the same bay')
+            if not sold then error('Old rack node retained: '..tostring(why)) end
+        end
+    end
+    local oldRack=K.find(rec.oldRack)
+    if oldRack then
+        local sold,why=K.sellMachine(oldRack,'compatible upgraded rack occupies the same bay')
+        if not sold then error('Old rack retained: '..tostring(why)) end
+    end
+    local bay=rec.bay
+    local caseId=node:GetAttribute('PartId')
+    K.recovery=nil
+    K.reservedNodeUid=nil
+    K.reservedRackUid=nil
+    K.note('Rack upgrade '..bay,true,caseId)
+    return true
+end
+function K.resumeRackReplacement()
+    local ok,result=pcall(resumeRackReplacement)
+    if ok then K.lastRecoveryError=nil return result end
+    local message=tostring(result)
+    if K.recovery and (message:find('TooFar',1,true) or message:find('Covered',1,true) or message:find('HandsFull',1,true) or message:find('Shut',1,true)) then
+        K.lastRecoveryError=message
+        K.recovery.stage='Retrying interrupted rack action: '..message
+        K.stage=K.recovery.stage
+        K.note('Controller error',false,message)
+        return false
+    end
+    error(message,0)
+end
 function K.replaceRackType()
+    if K.recovery then
+        if K.recovery.kind=='rack' then return K.resumeRackReplacement() end
+        return false
+    end
     local profile=K.preferred
     local bays=K.lot().Building:FindFirstChild('RackBays')
-    if not profile or not bays or K.plan().freeBays>0 then return false end
+    if not profile or not bays then return false end
     local candidate
     for _,rack in ipairs(K.racks()) do
         if rack:GetAttribute('Bolted') and rack:GetAttribute('PartId')~=profile.rackId and not rack:GetAttribute('SellLock') then
@@ -240,6 +364,7 @@ function K.replaceRackType()
     local plan=K.plan()
     local delta=profile.summary.Draw-candidate.draw
     if plan.powerLoad+delta>plan.powerCapacity*.9 or plan.heat+delta>plan.cooling*.9 then return false end
+    K.openBoxes()
     K.prototype(profile)
     local ready
     for _,node in ipairs(K.nodes()) do
@@ -253,9 +378,12 @@ function K.replaceRackType()
         if K.allowed(profile.unlock,false) then K.buy(profile.id,1,100000) end
         return false
     end
+    K.reservedNodeUid=ready:GetAttribute('Uid')
     local newRack
     for _,rack in ipairs(K.racks()) do if rack:GetAttribute('PartId')==profile.rackId and not rack:GetAttribute('Bolted') then newRack=rack break end end
     if not newRack then K.buy(profile.rackId,1,100000) return false end
+    K.reservedRackUid=newRack:GetAttribute('Uid')
+    if not K.unstackDelivery(ready) or not K.unstackDelivery(newRack) then return false end
     local bay
     for _,part in ipairs(bays:GetChildren()) do if part:GetAttribute('Bay')==candidate.bay then bay=part break end end
     if not bay or not bay:GetAttribute('Live') then return false end
@@ -288,37 +416,9 @@ function K.replaceRackType()
         if not K.cableStock(id) then K.buy(id,4,50000) prepared=false end
     end
     if not prepared then return false end
-    K.recovery={stage='Replace rack type',oldRack=candidate.rack:GetAttribute('Uid'),newRack=newRack:GetAttribute('Uid'),oldNodes={},bay=candidate.bay}
-    for _,entry in ipairs(candidate.nodes) do
-        table.insert(K.recovery.oldNodes,{uid=entry.node:GetAttribute('Uid'),rail=entry.rail})
-        K.park(entry.node)
-    end
-    K.detachBoth(candidate.rack)
-    K.park(candidate.rack)
-    K.near(newRack)
-    local ok,code=K.call('PartIntent','Take',newRack:GetAttribute('Uid'))
-    if not ok then error('New rack take: '..tostring(code)) end
-    K.near(cf.Position)
-    ok,code=K.call('PartIntent','PutDown',newRack:GetAttribute('Uid'),cf)
-    if not ok or newRack:GetAttribute('Bay')~=candidate.bay then error('New rack did not occupy reserved bay: '..tostring(code)) end
-    K.near(ready)
-    ok,code=K.call('PartIntent','Take',ready:GetAttribute('Uid'))
-    if not ok then error('New rack node take: '..tostring(code)) end
-    K.near(newRack)
-    ok,code=K.call('PartIntent','Rack',ready:GetAttribute('Uid'),newRack:GetAttribute('Uid'),1)
-    if not ok then error('New rack node fit: '..tostring(code)) end
-    K.generalFeeds()
-    task.wait(1.2)
-    if not ready:GetAttribute('Running') or (ready:GetAttribute('ComputeTF') or 0)<candidate.compute then error('Replacement rack not proven; old assets retained') end
-    for _,entry in ipairs(candidate.nodes) do
-        local sold,why=K.sellMachine(entry.node,'rack type replaced in the same bay')
-        if not sold then error('Old rack node retained: '..tostring(why)) end
-    end
-    local sold,why=K.sellMachine(candidate.rack,'compatible upgraded rack occupies the same bay')
-    if not sold then error('Old rack retained: '..tostring(why)) end
-    K.recovery=nil
-    K.note('Rack upgrade '..candidate.bay,true,profile.caseId)
-    return true
+    K.recovery={kind='rack',stage='Replace rack type',oldRack=candidate.rack:GetAttribute('Uid'),newRack=newRack:GetAttribute('Uid'),newNode=ready:GetAttribute('Uid'),minCompute=candidate.compute,oldNodes={},bay=candidate.bay}
+    for _,entry in ipairs(candidate.nodes) do table.insert(K.recovery.oldNodes,{uid=entry.node:GetAttribute('Uid'),rail=entry.rail}) end
+    return K.resumeRackReplacement()
 end
 local oldNodes=K.nodes
 function K.nodes()
@@ -335,7 +435,7 @@ end
 local previousStep=K.step
 function K.step()
     K.retireLegacy()
-    if K.tier()~='SmallWarehouse' then
+    if K.tier()~='SmallWarehouse' and K.infrastructureReady(K.preferred) then
         if not K.replaceObsolete() then K.replaceRackType() end
     end
     return previousStep()
