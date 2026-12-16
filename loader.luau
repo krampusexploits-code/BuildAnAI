@@ -5,16 +5,23 @@ local base = "https://raw.githubusercontent.com/krampusexploits-code/BuildAnAI/m
 
 local files = {
     "bootstrap.luau",
+    "placement.luau",
+    "reach.luau",
     "repair.luau",
-    "progress.luau",
-    "network.luau",
     "upgrade.luau",
+    "progress.luau",
     "adaptive.luau",
+    "power.luau",
     "graph.luau",
     "controller.luau",
-    "maintenance.luau",
     "sites.luau",
+    "network.luau",
     "retirement.luau",
+    "maintenance.luau",
+    "antiafk.luau",
+    "resilience.luau",
+    "telemetry.luau",
+    "responsiveness.luau",
 }
 
 task.spawn(function()
