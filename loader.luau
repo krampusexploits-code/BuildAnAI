@@ -29,66 +29,39 @@ task.spawn(function()
         print("[Kestrel]", ...)
     end
 
-    local function waitForGame()
-        local Players = game:GetService("Players")
-        local LP = Players.LocalPlayer
-        while not LP do
-            task.wait(0.1)
-            LP = Players.LocalPlayer
+    -- Wait until everything we need actually exists
+    while true do
+        local ok = pcall(function()
+            assert(game:IsLoaded())
+            local LP = game:GetService("Players").LocalPlayer
+            assert(LP)
+            local sm = require(LP.PlayerScripts.Client.StateManager)
+            assert(sm.LotController and sm.LotController.GetLot)
+            assert(sm.DataController and sm.DataController.GetLocalData)
+            local data = sm.DataController.GetLocalData()
+            assert(data and data.Data and data.Data.Economy and data.Data.Premises)
+            assert(game.ReplicatedStorage.Shared.Core)
+            assert(game.ReplicatedStorage.Balancing.Core)
+        end)
+
+        if ok then
+            log("Game ready")
+            break
         end
 
-        local playerScripts = LP:WaitForChild("PlayerScripts", 60)
-        local client = playerScripts:WaitForChild("Client", 30)
-        local stateManager = client:WaitForChild("StateManager", 30)
-
-        local RS = game:GetService("ReplicatedStorage")
-        RS:WaitForChild("Shared", 30)
-        RS:WaitForChild("Balancing", 30)
-
-        for i = 1, 80 do
-            local ok = pcall(function()
-                local sm = require(stateManager)
-                assert(sm.LotController and sm.LotController.GetLot)
-                assert(sm.DataController and sm.DataController.GetLocalData)
-
-                local data = sm.DataController.GetLocalData()
-                assert(data and data.Data and data.Data.Economy and data.Data.Premises)
-            end)
-
-            if ok then
-                log("Game + player data ready")
-                return
-            end
-            task.wait(0.25)
-        end
-
-        error("Player data never became ready")
+        task.wait(1)
     end
 
     local function load(name)
-        local url = base .. name
-        local src = game:HttpGet(url)
-        if not src or src == "" then
-            error("HttpGet failed: " .. url)
-        end
-
+        local src = game:HttpGet(base .. name)
         local fn, err = loadstring(src)
-        if not fn then
-            error("loadstring failed on " .. name .. ":\n" .. tostring(err))
-        end
-
+        if not fn then error("loadstring failed on " .. name .. ":\n" .. tostring(err)) end
         local ok, result = pcall(fn)
-        if not ok then
-            error("Runtime error in " .. name .. ":\n" .. tostring(result))
-        end
-
+        if not ok then error("Runtime error in " .. name .. ":\n" .. tostring(result)) end
         log("Loaded:", name, "→", tostring(result or "ok"))
     end
 
     local success, err = pcall(function()
-        log("Waiting for game + data...")
-        waitForGame()
-
         log("Starting load sequence...")
         for _, file in ipairs(files) do
             load(file)
