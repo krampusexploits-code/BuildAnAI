@@ -24,6 +24,8 @@ function K.cableFor(kind,distance)
 end
 function K.sourceFor(sink,ownRack)
     local best,bestScore
+    local tier=K.tier()
+    local earlyPower=(tier=='Garage' or tier=='Apartment') and sink:GetAttribute('PortType')=='Power' and K.earlySourceRoom
     local owned=','..(P:GetAttribute('ContractorOwned') or '')..','
     for _,port in ipairs(K.lot():GetDescendants()) do
         if K.cooperate then K.cooperate() end
@@ -36,6 +38,7 @@ function K.sourceFor(sink,ownRack)
                 if not ownRack and kind=='Rack' then eligible=false end
                 if ownRack and kind=='Rack' and host~=ownRack then eligible=false end
                 if host:GetAttribute('Live')==false or host:GetAttribute('LoopLive')==false then eligible=false end
+                if eligible and earlyPower and not earlyPower(host,port,sink) then eligible=false end
                 if eligible then
                     local distance=(port.WorldPosition-sink.WorldPosition).Magnitude
                     local cable=K.cableFor(sink:GetAttribute('PortType'),distance)
@@ -63,6 +66,7 @@ function K.connectPort(host,sink,ownRack)
     local source=K.sourceFor(sink,ownRack)
     if not source then return false end
     if other and not other:GetAttribute('Port') and (source.port.WorldPosition-sink.WorldPosition).Magnitude+1<=(cable:GetAttribute('Length') or 0) then
+        if K.releaseHeldBox then K.releaseHeldBox() end
         local ok,code=true,nil
         if other:GetAttribute('State')~='Held' then
             K.closeReach(other)
@@ -76,6 +80,7 @@ function K.connectPort(host,sink,ownRack)
         return K.portConnected(sink)
     end
     if plug then
+        if K.releaseHeldBox then K.releaseHeldBox() end
         K.closeReach(plug)
         local ok,code=K.call('PowerIntent','Unplug',plug:GetAttribute('Uid'))
         if not ok then error('Release incomplete cable: '..tostring(code)) end
@@ -97,6 +102,7 @@ function K.generalFeeds()
             end
         end
     end
+    if K.feedBatches then K.feedBatches() else
     for _,rack in ipairs(K.racks()) do
         if K.cooperate then K.cooperate() end
         if rack:GetAttribute('Bolted') then
@@ -108,6 +114,7 @@ function K.generalFeeds()
             end
         end
     end
+    end
     local thermal=K.plan()
     local committed=thermal.heat
     local committedPower=thermal.powerLoad or 0
@@ -117,7 +124,11 @@ function K.generalFeeds()
         local rack=K.find(node:GetAttribute('On'))
         if rack and node:GetAttribute('Rail') then
             local fed=true
-            for _,port in ipairs(K.ports(node,'Sink')) do if not K.connectPort(node,port,rack) then fed=false end end
+            for _,port in ipairs(K.ports(node,'Sink')) do
+                if K.feedBatches then
+                    if not K.portConnected(port) then fed=false end
+                elseif not K.connectPort(node,port,rack) then fed=false end
+            end
             if fed and not node:GetAttribute('Running') and rack:GetAttribute('PduLive') and rack:GetAttribute('Uplinked') and (not K.summary(node).Liquid or rack:GetAttribute('CoolantLive')==true) and (P:GetAttribute('HeatSpeed') or 1)>0 and committed+K.summary(node).Draw+1000<=thermal.cooling*.9 and committedPower+K.summary(node).Draw<=powerLimit then
                 K.near(node)
                 local ok,code=K.call('PartIntent','Power',node:GetAttribute('Uid'))
@@ -143,6 +154,7 @@ function K.advancedStep()
     if K.maintainPower and not K.maintainPower() then return end
     local profile=K.preferred
     if not profile then K.stage='No unlocked machine profile' return end
+    if K.prefetchFleet and K.tier()=='DesertHall' then K.prefetchFleet(profile,K.plan()) end
     K.mountAll()
     K.generalFeeds()
     local plan=K.plan()
@@ -150,12 +162,14 @@ function K.advancedStep()
     if plan.temp>28 then K.stage='Cooling before new load' return end
     if not K.infrastructureReady(profile) then
         local job=P:GetAttribute('ContractorJob')
-        if type(job)=='string' and job:match('^Loop') then
+        if type(job)=='string' and job:find('Loop',1,true) then
             K.openBoxes()
             K.prototype(profile)
             K.placeRacks()
             K.mountAll()
             K.stage='Preparing liquid hardware while the cooling loop is installed'
+        elseif type(job)=='string' and job~='' then
+            K.stage='Installing '..job..': '..tostring(P:GetAttribute('ContractorPhase') or 'in progress')
         else
             K.stage='Existing fleet earning; saving for liquid cooling loop'
         end
@@ -183,9 +197,20 @@ function K.advancedStep()
             slots+=math.max(free,0)
         end
     end
-    if slots>0 and K.allowed(profile.unlock,false) and plan.coolingShortfall<=0 and plan.powerShortfall<=0 then
+    if K.prefetchFleet and K.tier()=='DesertHall' then
+        K.prefetchFleet(profile,plan)
+    elseif slots>0 and K.allowed(profile.unlock,false) and plan.coolingShortfall<=0 and plan.powerShortfall<=0 then
         K.buy(profile.id,math.min(slots,4),math.max(100000,K.data().Economy.Cash*.05))
     end
     K.stage='Adaptive '..profile.class..': power, cooling, slots and funds checked'
+    local activeJob=P:GetAttribute('ContractorJob')
+    if type(activeJob)=='string' and activeJob~='' and activeJob:find('Pod',1,true) and plan.freeBays==0 then
+        local job=require(game.ReplicatedStorage.Balancing.Core.Contractor).Jobs[activeJob]
+        K.stage='Waiting for new rack bays: '..tostring(job and job.Name or activeJob)..' ('..tostring(P:GetAttribute('ContractorPhase') or 'in progress')..')'
+    else
+        for _,order in ipairs(K.data().Economy.Orders or {}) do
+            if order.Wait=='Dock' then K.stage='Clearing dock space for queued deliveries' break end
+        end
+    end
 end
 return 'Generic port graph and advanced machine assembly installed'
