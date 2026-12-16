@@ -23,7 +23,7 @@ function K.buy(id,count,reserve)
 end
 function K.doors()
     local building=K.lot().Building
-    for _,name in ipairs({'DockDoor','EntryDoor'}) do
+    for _,name in ipairs({'DockDoor','DockDoor2','EntryDoor','GarageDoor','SideDoor','BalconyDoor'}) do
         local door=building:FindFirstChild(name)
         if door and not door:GetAttribute('Open') then
             local p=door:GetPivot().Position
@@ -114,7 +114,8 @@ function K.racks()
     for _,v in ipairs(K.lot().Objects:GetChildren()) do if v:GetAttribute('PartId')=='RackR4' then table.insert(out,v) end end
     return out
 end
-function K.placeRacks()
+function K.placeRacks(limit)
+    local placed=0
     local rackCore=require(game.ReplicatedStorage.Shared.Core.Rack)
     local bays=K.lot().Building:FindFirstChild('RackBays')
     if not bays then return end
@@ -124,12 +125,14 @@ function K.placeRacks()
     for _,bay in ipairs(bays:GetChildren()) do if bay:GetAttribute('Live') and not used[bay:GetAttribute('Bay')] then table.insert(free,bay) end end
     table.sort(free,function(a,b) return a.Name<b.Name end)
     for _,rack in ipairs(K.racks()) do
+        if limit and placed>=limit then break end
         if not rack:GetAttribute('Bolted') and #free>0 and rack:GetAttribute('Uid')~=K.reservedRackUid then
             if not K.unstackDelivery(rack) then continue end
             local bay=table.remove(free,1)
             local localPos=K.lot().Origin.CFrame:PointToObjectSpace(bay.Position)
             local frame=rackCore.BayFrame({Row=bay:GetAttribute('Row'),X=localPos.X,Z=localPos.Z,Back=bay:GetAttribute('Back')})
             if frame then
+                K.stage='Installing rack in bay '..tostring(bay:GetAttribute('Bay'))
                 local cf=K.lot().Origin.CFrame*CFrame.new(frame.X,localPos.Y-bay.Size.Y/2+rack.Root.Size.Y/2,frame.Z)*CFrame.Angles(0,math.rad(frame.Yaw),0)
                 K.near(rack)
                 local ok,code=K.call('PartIntent','Take',rack:GetAttribute('Uid'))
@@ -137,11 +140,64 @@ function K.placeRacks()
                 K.approachPlacement(rack,cf)
                 ok,code=K.call('PartIntent','PutDown',rack:GetAttribute('Uid'),cf)
                 if not ok then error('Rack place: '..tostring(code)) end
+                placed+=1
+                K.note('Place rack '..tostring(bay:GetAttribute('Bay')),true,rack:GetAttribute('Uid'))
             end
         end
     end
     local rackId=K.preferred and K.preferred.rackId or 'RackR4'
-    if #free>0 and K.pending(rackId)==0 then K.buy(rackId,1,200000) end
+    local existingSpace=0
+    local incomingRack=false
+    local site=game.Players.LocalPlayer:GetAttribute('SiteLive') or 'Street'
+    local shipmentKey=site..':'..rackId
+    K.rackShipmentExpected=K.rackShipmentExpected or {}
+    local observedRacks=K.pending(rackId)
+    local physicalRacks=0
+    local mounted={}
+    for _,node in ipairs(K.nodes()) do
+        local uid=node:GetAttribute('On')
+        if uid and node:GetAttribute('Rail') then mounted[uid]=(mounted[uid] or 0)+1 end
+    end
+    for _,rack in ipairs(K.racks()) do
+        if rack:GetAttribute('PartId')==rackId then
+            observedRacks+=1
+            physicalRacks+=1
+            local row=K.catalog[rackId]
+            existingSpace+=math.max(0,(row and row.Row and row.Row.Rails or 4)-(mounted[rack:GetAttribute('Uid')] or 0))
+        end
+    end
+    for _,item in ipairs(K.lot().Objects:GetChildren()) do
+        if item:GetAttribute('Contains')==rackId and item:GetAttribute('Open')==false then
+            incomingRack=true
+            if not item:GetAttribute('Content') then
+                local quantity=item:GetAttribute('Count') or 1
+                observedRacks+=quantity
+                physicalRacks+=quantity
+            end
+        end
+    end
+    for _,name in ipairs({'Dock1','Dock2'}) do
+        local dock=K.lot().Building:FindFirstChild(name)
+        local uid=dock and dock:GetAttribute('Container')
+        local container=uid and K.find(uid)
+        if dock and dock:GetAttribute('State')=='Arriving' or container and container:GetAttribute('Open')==false then incomingRack=true end
+    end
+    local expected=K.rackShipmentExpected[shipmentKey]
+    if expected then
+        if physicalRacks>=expected then K.rackShipmentExpected[shipmentKey]=nil else incomingRack=true end
+    end
+    if #free>0 and existingSpace==0 and not incomingRack and K.pending(rackId)==0 then
+        local batch=1
+        if K.tier()=='DesertHall' and K.preferred then
+            local waiting=K.localIncoming and K.localIncoming(K.preferred.id) or K.pending(K.preferred.id)
+            for _,node in ipairs(K.nodes()) do
+                if node:GetAttribute('PartId')==K.preferred.caseId and not node:GetAttribute('Rail') then waiting+=1 end
+            end
+            batch=math.min(4,#free,math.max(1,math.ceil(waiting/4)))
+        end
+        if K.buy(rackId,batch,200000) then K.rackShipmentExpected[shipmentKey]=observedRacks+batch end
+    end
+    return placed
 end
 function K.link(id,source,sourcePort,sink,sinkPort)
     local destination=sink:FindFirstChild('Port_'..sinkPort,true)
@@ -150,7 +206,11 @@ function K.link(id,source,sourcePort,sink,sinkPort)
     K.badLooseCables=K.badLooseCables or {}
     K.lastLink={id=id,source=source.Name,sourcePort=sourcePort,sink=sink.Name,sinkPort=sinkPort,time=os.time()}
     if destination and destination:GetAttribute('Plugged') then return true end
-    for _,c in ipairs(K.lot().Cables:GetChildren()) do
+    local heldBox
+    for _,box in ipairs(K.lot().Objects:GetChildren()) do
+        if box:GetAttribute('Contains')==id and (box:GetAttribute('Count') or 0)>0 and box:GetAttribute('State')=='Held' and box:GetAttribute('Holder')==P.UserId then heldBox=box break end
+    end
+    for _,c in ipairs(not heldBox and K.lot().Cables:GetChildren() or {}) do
         if c:GetAttribute('CableId')==id and not c:GetAttribute('Fixed') and not K.badLooseCables[c:GetAttribute('Uid')] then
             local a,b=c:FindFirstChild('EndA'),c:FindFirstChild('EndB')
             if a and b and not a:GetAttribute('Port') and not b:GetAttribute('Port') and a:GetAttribute('State')=='Loose' and b:GetAttribute('State')=='Loose' and (origin.WorldPosition-b:GetPivot().Position).Magnitude+1<=(c:GetAttribute('Length') or 0) then
@@ -175,9 +235,13 @@ function K.link(id,source,sourcePort,sink,sinkPort)
     end
     for _,box in ipairs(K.lot().Objects:GetChildren()) do
         if box:GetAttribute('Contains')==id and (box:GetAttribute('Count') or 0)>0 then
-            if not K.unstackDelivery(box) then continue end
-            K.near(box)
-            local ok,code=K.call('PartIntent','Take',box:GetAttribute('Uid'))
+            if heldBox and box~=heldBox then continue end
+            local ok,code=true,nil
+            if box:GetAttribute('State')~='Held' then
+                if not K.unstackDelivery(box) then continue end
+                K.near(box)
+                ok,code=K.call('PartIntent','Take',box:GetAttribute('Uid'))
+            end
             if not ok then error('Lead box take: '..tostring(code)) end
             K.closeReach(origin)
             local first,reason,tail=K.call('PowerIntent','PlugFrom',box:GetAttribute('Uid'),source,sourcePort)
@@ -186,11 +250,15 @@ function K.link(id,source,sourcePort,sink,sinkPort)
             ok,code=K.call('PowerIntent','Plug',tail,sink,sinkPort)
             if not ok then K.call('PowerIntent','PutBack') error('Lead sink: '..tostring(code)) end
             local slots={PatchPower=1,PatchNet=2,NetLeadLong=3,RackCord=4}
-            K.dropBox(box,slots[id] or 1)
+            if not K.batchCablePass then K.dropBox(box,slots[id] or 1) end
             return true
         end
     end
-    K.buy(id,4,50000)
+    if K.tier()=='DesertHall' and K.buyBatch then K.buyBatch(id,math.max(0,25-K.supplyCount(id)),1000000)
+    else
+        local tier=K.tier()
+        K.buy(id,4,(tier=='Garage' or tier=='Apartment') and math.max(20,K.data().Economy.Cash*.05) or 50000)
+    end
     return false
 end
 function K.rackFeeds()
