@@ -22,6 +22,12 @@ local files = {
     "resilience.luau",
     "telemetry.luau",
     "responsiveness.luau",
+    "procurement.luau",
+    "batch_feeds.luau",
+    "dock_relief.luau",
+    "early_game.luau",
+    "watchdog.luau",
+    "position_hold.luau",
 }
 
 task.spawn(function()
@@ -29,7 +35,6 @@ task.spawn(function()
         print("[Kestrel]", ...)
     end
 
-    -- Wait until everything we need actually exists
     while true do
         local ok = pcall(function()
             assert(game:IsLoaded())
