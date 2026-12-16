@@ -114,16 +114,20 @@ function K.siteProgress()
     end
     if (P:GetAttribute('SiteLive') or save.At)~='Desert' then
         local center=require(Balance.Sites).Sites.Desert.Center
+        K.stage='Entering the completed desert site'
+        P.Character:PivotTo(CFrame.new(center+Vector3.new(0,3.3,0)))
         pcall(function() P:RequestStreamAroundAsync(center,5) end)
         local region=workspace:FindFirstChild('Desert')
         local lots=region and region:FindFirstChild('Lots')
         if lots then
             for _,lot in ipairs(lots:GetChildren()) do
-                if lot:GetAttribute('OwnerUserId')==P.UserId and lot:FindFirstChild('Origin') then
+                if (lot:GetAttribute('OwnerUserId')==P.UserId or lot:GetAttribute('OwnerAway')==P.UserId) and lot:FindFirstChild('Origin') then
                     P.Character:PivotTo(lot.Origin.CFrame*CFrame.new(0,3.3,12))
-                    task.wait(2)
-                    K.refreshProfiles()
-                    K.note('Visit desert site',P:GetAttribute('SiteLive')=='Desert',P:GetAttribute('SiteLive'))
+                    local deadline=os.clock()+15
+                    repeat task.wait(.5) until P:GetAttribute('SiteLive')=='Desert' or os.clock()>=deadline
+                    local arrived=P:GetAttribute('SiteLive')=='Desert'
+                    if arrived then K.refreshProfiles() end
+                    K.note('Visit desert site',arrived,P:GetAttribute('SiteLive'))
                     break
                 end
             end
@@ -132,13 +136,36 @@ function K.siteProgress()
 end
 function K.fiberRows()
     if K.tier()~='DesertHall' or not K.preferred or not K.machine.Part(K.preferred.caseId).NetPort then return end
+    for _,item in ipairs(K.lot().Objects:GetChildren()) do
+        if item:GetAttribute('State')=='Held' and item:GetAttribute('Holder')==P.UserId and item:GetAttribute('Contains')~=Fiber.Drum and item:GetAttribute('PartId')~=Fiber.Drum then
+            K.stage='Completing the held work item before laying fiber'
+            return
+        end
+    end
     local names=Fiber.Names
     local runs=K.lot().Building:FindFirstChild(names.Runs,true)
     if not runs then return end
-    for _,row in ipairs(runs:GetChildren()) do
-        if row.Name:sub(1,#names.RowPrefix)==names.RowPrefix and row:GetAttribute(Fiber.Attributes.Laid)~=true then
-            local drum=K.stock(Fiber.Drum)
-            if not drum then K.buy(Fiber.Drum,1,1000000) return end
+    local activeRows={}
+    local bays=K.lot().Building:FindFirstChild('RackBays')
+    for _,bay in ipairs(bays and bays:GetChildren() or {}) do
+        if bay:GetAttribute('Live') then activeRows[bay:GetAttribute('Row')]=true end
+    end
+    local rows=runs:GetChildren()
+    table.sort(rows,function(a,b) return a.Name<b.Name end)
+    for _,row in ipairs(rows) do
+        if row.Name:sub(1,#names.RowPrefix)==names.RowPrefix and activeRows[row:GetAttribute('Row') or row.Name:sub(#names.RowPrefix+1)] and row:GetAttribute(Fiber.Attributes.Laid)~=true then
+            local drum
+            for _,item in ipairs(K.lot().Objects:GetChildren()) do
+                if (item:GetAttribute('PartId')==Fiber.Drum or item:GetAttribute('Contains')==Fiber.Drum) and (item:GetAttribute('State')=='Loose' or item:GetAttribute('State')=='Held' and item:GetAttribute('Holder')==P.UserId) then
+                    drum=item
+                    if item:GetAttribute('State')=='Held' then break end
+                end
+            end
+            if not drum then
+                if K.pending(Fiber.Drum)==0 then K.buy(Fiber.Drum,1,1000000) end
+                K.stage='Waiting for the fiber drum delivery'
+                return
+            end
             local letter=row.Name:sub(#names.RowPrefix+1)
             local head=row:FindFirstChild(names.HeadBox,true) or row:FindFirstChild(names.Head,true)
             local finish=row:FindFirstChild(names.EndBox,true) or row:FindFirstChild(names.End,true)
@@ -150,10 +177,18 @@ function K.fiberRows()
             end
             table.sort(points,function(a,b) return a.index<b.index end)
             if #points<2 then return end
-            K.near(drum)
-            local ok,code=K.call('PartIntent','Take',drum:GetAttribute('Uid'))
-            if not ok then error('Fiber drum: '..tostring(code)) end
+            local ok,code=true,nil
+            if drum:GetAttribute('State')~='Held' then
+                K.near(drum)
+                task.wait(.8)
+                ok,code=K.call('PartIntent','Take',drum:GetAttribute('Uid'))
+            end
+            if not ok then
+                if code=='HandsFull' then K.stage='Waiting for the current held item to be recovered' return end
+                error('Fiber drum: '..tostring(code))
+            end
             K.near(head)
+            task.wait(.8)
             ok,code=K.call('FiberIntent','Start',drum:GetAttribute('Uid'),letter)
             if not ok then error('Fiber start: '..tostring(code)) end
             K.stage='Laying fiber row '..letter
@@ -166,13 +201,16 @@ function K.fiberRows()
                     if K.waitForAutomation then K.waitForAutomation() end
                     local p=from:Lerp(to,step/steps)
                     P.Character:PivotTo(CFrame.new(p.X,floor,p.Z))
-                    task.wait(.3)
+                    task.wait(.35)
                 end
             end
             K.near(finish)
+            task.wait(1)
             ok,code=K.call('FiberIntent','Finish',drum:GetAttribute('Uid'),letter)
             K.note('Fiber row '..letter,ok,code)
             if not ok then error('Fiber finish: '..tostring(code)) end
+            if row:GetAttribute(Fiber.Attributes.Laid)~=true then error('Fiber finish not acknowledged by row state') end
+            if drum:FindFirstChild('Root') and drum:IsDescendantOf(K.lot().Objects) and drum:GetAttribute('State')=='Held' then K.dropBox(drum,1) end
             return
         end
     end
