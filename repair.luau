@@ -7,22 +7,82 @@ end
 function K.tree(node)
     return game:GetService('HttpService'):JSONDecode(node:GetAttribute('MachineJson')).Case
 end
+function K.ensureAccessible(model)
+    local chain={}
+    local seen={}
+    local current=model
+    for _=1,16 do
+        local parent=K.find(current:GetAttribute('On'))
+        if not parent or seen[parent] then break end
+        seen[parent]=true
+        table.insert(chain,parent)
+        current=parent
+    end
+    local Bulk=require(game.ReplicatedStorage.Shared.Core.Bulk)
+    for i=#chain,1,-1 do
+        local enclosure=chain[i]
+        local role=Bulk.Role(enclosure:GetAttribute('PartId'))
+        if (role=='Container' or role=='Pallet') and enclosure:GetAttribute('Open')==false then
+            K.near(enclosure)
+            local ok,code=K.call('PartIntent','OpenBox',enclosure:GetAttribute('Uid'))
+            K.note('Open enclosing delivery',ok,code)
+            if not ok and enclosure:GetAttribute('Open')~=true then error('Delivery enclosure access: '..tostring(code)) end
+        end
+    end
+    return true
+end
+function K.unstackDelivery(box,depth)
+    depth=depth or 0
+    if depth>16 then return false end
+    K.ensureAccessible(box)
+    local role=require(game.ReplicatedStorage.Shared.Core.Bulk).Role(box:GetAttribute('PartId'))
+    if (role=='Container' or role=='Pallet') and box:GetAttribute('Open')==false then
+        K.near(box)
+        local ok,code=K.call('PartIntent','OpenBox',box:GetAttribute('Uid'))
+        K.note('Open bulk enclosure',ok,code)
+        if not ok then error('Bulk enclosure: '..tostring(code)) end
+    end
+    for _,rider in ipairs(K.lot().Objects:GetChildren()) do
+        if rider:GetAttribute('On')==box:GetAttribute('Uid') then
+            if rider:GetAttribute('Rail') or rider:GetAttribute('Bolted') or rider:GetAttribute('State')~='Loose' then return false end
+            if not K.unstackDelivery(rider,depth+1) then return false end
+            local riderRole=require(game.ReplicatedStorage.Shared.Core.Bulk).Role(rider:GetAttribute('PartId'))
+            if riderRole=='Pallet' or riderRole=='Container' then continue end
+            local cf=K.storageSpot(rider)
+            K.near(rider)
+            K.lastPickup={uid=rider:GetAttribute('Uid'),id=rider:GetAttribute('PartId'),container=box:GetAttribute('Uid'),size=tostring(rider.Root.Size),distance=(game.Players.LocalPlayer.Character.HumanoidRootPart.Position-rider:GetPivot().Position).Magnitude,position=tostring(game.Players.LocalPlayer.Character.HumanoidRootPart.Position),target=tostring(rider:GetPivot().Position)}
+            local ok,code=K.call('PartIntent','Take',rider:GetAttribute('Uid'))
+            if not ok then error('Unstack delivery pickup: '..tostring(code)) end
+            K.approachPlacement(rider,cf)
+            ok,code=K.call('PartIntent','PutDown',rider:GetAttribute('Uid'),cf)
+            K.note('Unstack delivery '..rider:GetAttribute('Uid'),ok,code)
+            if not ok then error('Unstack delivery placement: '..tostring(code)) end
+        end
+    end
+    return true
+end
 function K.openBoxes()
     for pass=1,4 do
     local opened=0
     local bin=K.lot().Building:FindFirstChild('RecycleBin')
     for _,box in ipairs(K.lot().Objects:GetChildren()) do
-        if bin and box:GetAttribute('Kind')=='Box' and box:GetAttribute('Flat')==true then
+        if bin and box:GetAttribute('Kind')=='Box' and box:GetAttribute('Flat')==true and (not K.recycleRetry or (K.recycleRetry[box:GetAttribute('Uid')] or 0)<=os.time()) then
             local covered=false
             for _,rider in ipairs(K.lot().Objects:GetChildren()) do if rider:GetAttribute('On')==box:GetAttribute('Uid') then covered=true break end end
             if not covered then
                 K.near(box)
                 local ok=K.call('PartIntent','Take',box:GetAttribute('Uid'))
                 if ok then
-                    K.near(bin)
+                    K.approachPlacement(box,bin:GetPivot())
                     local recycled,code=K.call('PartIntent','Recycle')
-                    if not recycled then error('Recycle: '..tostring(code)) end
-                    opened+=1
+                    if recycled or not K.find(box:GetAttribute('Uid')) then
+                        opened+=1
+                    else
+                        K.recycleRetry=K.recycleRetry or {}
+                        K.recycleRetry[box:GetAttribute('Uid')]=os.time()+60
+                        if box:GetAttribute('State')=='Held' then K.dropBox(box,1) end
+                        K.note('Recycle postponed',false,code)
+                    end
                 end
             end
         end
@@ -39,7 +99,7 @@ function K.openBoxes()
         end
     end
     for _, box in ipairs(K.lot().Objects:GetChildren()) do
-        if box:GetAttribute('Kind') == 'Box' and box:GetAttribute('Open') == false then
+        if box:GetAttribute('Kind') == 'Box' and box:GetAttribute('Open') == false and K.unstackDelivery(box) then
             K.near(box)
             local ok, code = K.call('PartIntent', 'OpenBox', box:GetAttribute('Uid'))
             K.note('OpenBox', ok, code)
@@ -49,19 +109,39 @@ function K.openBoxes()
     if opened==0 then break end
     end
 end
-function K.install(id, node, path)
+function K.install(id,node,path)
+    K.ensureAccessible(node)
     local part
-    for _, v in ipairs(K.lot().Objects:GetChildren()) do
-        if v:GetAttribute('PartId') == id and v:GetAttribute('State') == 'Loose' then part=v break end
+    local P=game.Players.LocalPlayer
+    for _,v in ipairs(K.lot().Objects:GetChildren()) do
+        if v:GetAttribute('State')=='Held' and v:GetAttribute('Holder')==P.UserId then
+            if v:GetAttribute('PartId')~=id then return false,'HandsFull' end
+            part=v
+            break
+        end
     end
-    if not part then return false, 'NoStock' end
+    if not part then
+        for _,v in ipairs(K.lot().Objects:GetChildren()) do
+            if v:GetAttribute('PartId')==id and v:GetAttribute('State')=='Loose' then part=v break end
+        end
+    end
+    if not part then return false,'NoStock' end
+    local machine=game:GetService('HttpService'):JSONDecode(node:GetAttribute('MachineJson'))
+    local fits,why=K.machine.Seat(machine,path,id)
+    if not fits then
+        if part:GetAttribute('State')=='Held' then K.dropBox(part,1) end
+        return false,why
+    end
     local uid=part:GetAttribute('Uid')
-    K.near(part)
-    local ok, code=K.call('PartIntent','Take',uid)
-    K.note('Take '..id,ok,code)
-    if not ok then return false,code end
-    K.near(node)
-    ok,code=K.call('PartIntent','Seat',uid,node:GetAttribute('Uid'),path)
+    if part:GetAttribute('State')~='Held' then
+        if not K.unstackDelivery(part) then return false,'Covered' end
+        K.closeReach(part)
+        local ok,code=K.call('PartIntent','Take',uid)
+        K.note('Take '..id,ok,code)
+        if not ok then return false,code end
+    end
+    K.closeReach(node)
+    local ok,code=K.call('PartIntent','Seat',uid,node:GetAttribute('Uid'),path)
     K.note('Seat '..path,ok,code)
     if not ok then error('Seat failed: '..tostring(code)) end
     return true
@@ -105,12 +185,13 @@ function K.mountAll()
     end
 end
 function K.dropBox(box,index)
-    local origin=K.lot().Origin.Position
-    local pos=origin+Vector3.new(18+index*2,.2+box.Root.Size.Y/2+.01,50)
-    K.near(pos)
-    local ok,code=K.call('PartIntent','PutDown',box:GetAttribute('Uid'),CFrame.new(pos))
-    K.note('DropBox',ok,code)
-    if not ok then error('DropBox: '..tostring(code)) end
+    if box:GetAttribute('State')~='Held' then return true end
+    local cf=K.storageSpot(box)
+    K.approachPlacement(box,cf)
+    local ok,code=K.call('PartIntent','PutDown',box:GetAttribute('Uid'),cf)
+    K.note('DropBox '..box:GetAttribute('Uid'),ok,code)
+    if not ok and box:GetAttribute('State')=='Held' then error('DropBox: '..tostring(code)) end
+    return box:GetAttribute('State')~='Held'
 end
 function K.wire(kind, port, prefix, index)
     local box
