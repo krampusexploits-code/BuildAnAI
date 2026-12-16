@@ -125,6 +125,17 @@ function K.mountAll()
         local uid,rail=node:GetAttribute('On'),node:GetAttribute('Rail')
         if uid and rail then occupied[uid]=occupied[uid] or {} occupied[uid][rail]=true end
     end
+    table.sort(racks,function(a,b)
+        local au,bu=0,0
+        for _ in pairs(occupied[a:GetAttribute('Uid')] or {}) do au+=1 end
+        for _ in pairs(occupied[b:GetAttribute('Uid')] or {}) do bu+=1 end
+        if au~=bu then return au>bu end
+        local ab,bb=a:GetAttribute('Bay') or '',b:GetAttribute('Bay') or ''
+        local ar,an=ab:match('^(%a+)(%d+)$')
+        local br,bn=bb:match('^(%a+)(%d+)$')
+        if ar and br and ar==br then return tonumber(an)<tonumber(bn) end
+        return ab<bb
+    end)
     for _,node in ipairs(nodes) do
         if K.cooperate then K.cooperate() end
         if not node:GetAttribute('Rail') and node:GetAttribute('Uid')~=K.reservedNodeUid then
